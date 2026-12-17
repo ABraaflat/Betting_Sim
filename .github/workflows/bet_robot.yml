@@ -1,0 +1,35 @@
+name: Bet Board robot
+
+on:
+  schedule:
+    - cron: "37 16 * * *"     # every day around 8:37 AM Pacific (GitHub can run it a few minutes late)
+  workflow_dispatch:          # adds a "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write             # lets the robot save to the betboard-data branch
+
+concurrency:
+  group: bet-robot
+  cancel-in-progress: false
+
+jobs:
+  robot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Run the robot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: python robot.py
