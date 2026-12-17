@@ -19,7 +19,10 @@ TEXT = ["bet_id", "placed_at", "date", "league", "game", "kind", "bet", "odds", 
         "graded_at", "legs"]
 COLS = ["bet_id", "placed_at", "date", "league", "game", "kind", "bet", "odds", "price", "book", "stake",
         "hit_p", "ev", "stars", "source", "status", "profit", "graded_at", "legs"]
-FILES = {"mine": "my_bets.csv", "app": "app_picks.csv"}
+FILES = {"mine": "my_bets.csv", "app": "app_picks.csv", "bots": "bot_bets.csv"}
+# the four app bettors (their bets live in bot_bets.csv, "source" says which bot)
+BOTS = ["⭐ Best Bets bot", "💰 Profit bot", "🛡️ Safest bot", "🎰 Parlay bot"]
+BOT_DAILY_MAX = 5
 
 
 def _parse(text):

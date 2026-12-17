@@ -95,6 +95,42 @@ def log_app_picks(board, day):
     return tracker.add([tracker.make_single(r, day, "App pick") for _, r in newp.iterrows()], "app")
 
 
+def place_bot_bets(board, offers, day, safe_min=0.65):
+    """Each app bot places its own $10 bets once per day (max 5 each; the Parlay bot makes 1 parlay).
+    Only games that haven't started yet. Returns {bot: number placed}."""
+    if board is None or board.empty:
+        return {}
+    soon = pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=5)
+    starts = pd.to_datetime(board.start, utc=True)
+    b = board[starts > soon]
+    if b.empty:
+        return {}
+    have = tracker.load("bots", fresh=True)
+    done_today = set(have[have.date.astype(str) == str(day)].source) if len(have) else set()
+    n = tracker.BOT_DAILY_MAX
+    choose = {
+        tracker.BOTS[0]: lambda: picks.best_bets(b, n=n)[lambda d: d.stars >= APP_PICK_STARS],
+        tracker.BOTS[1]: lambda: picks.profit_bets(b, n=n),
+        tracker.BOTS[2]: lambda: picks.safest_bets(b, n=n, min_hit=safe_min),
+    }
+    recs, placed = [], {}
+    for bot, fn in choose.items():
+        if bot in done_today:
+            continue
+        rows = fn()
+        recs += [tracker.make_single(r, day, bot) for _, r in rows.iterrows()]
+        placed[bot] = len(rows)
+    bot = tracker.BOTS[3]
+    if bot not in done_today:
+        par = picks.build_parlays(b, offers, mode="profit", n=1)
+        if not par.empty:
+            recs.append(tracker.make_parlay(par.iloc[0], b, day, bot))
+        placed[bot] = int(not par.empty)
+    if recs:
+        tracker.add(recs, "bots")
+    return placed
+
+
 def clean_old_sims(keep_days=7):
     cutoff = dt.date.today() - dt.timedelta(days=keep_days)
     for n in gh_store.list_names():

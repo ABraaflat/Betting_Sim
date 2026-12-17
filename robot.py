@@ -4,7 +4,7 @@
 1. Grades yesterday's (and any older) open bets and app picks.
 2. Simulates today's NFL, NBA and NHL games.
 3. Pulls today's odds once (so opening the app later doesn't spend more credits).
-4. Logs the app's own 3★+ picks for the Report Card.
+4. Logs the app's own 3★+ picks for the Report Card, and the four app bots place their $10 bets.
 5. Deletes saved sims older than a week.
 
 Everything is saved to the betboard-data branch through gh_store.
@@ -30,10 +30,10 @@ def main():
     problems = []
 
     # 1. grade
-    for which in ("mine", "app"):
+    for which in ("mine", "app", "bots"):
         try:
             n = tracker.grade(which, daily.ENGINES)
-            print(f"  graded {n} {'of your bets' if which == 'mine' else 'app picks'}")
+            print(f"  graded {n} {dict(mine='of your bets', app='app picks', bots='bot bets')[which]}")
         except Exception as e:
             problems.append(f"grading {which}: {e}")
 
@@ -69,6 +69,8 @@ def main():
                                      trust=float(settings.get("trust", 0.5)))
         n = daily.log_app_picks(board, day)
         print(f"  logged {n} app pick(s) (3★ or better)")
+        for bot, k in daily.place_bot_bets(board, offers, day, float(settings.get("safe_min", 0.65))).items():
+            print(f"  {bot}: placed {k} bet(s)")
         if not board.empty:
             for r in picks.best_bets(board, n=5).itertuples():
                 print(f"    {'★' * r.stars:<5} {r.league} {r.game}: {r.bet} {r.odds} ({r.book})  hit {r.hit:.0%}  EV ${r.ev:+.2f}")

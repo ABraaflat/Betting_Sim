@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 
+import compare_tab
 import daily
 import gh_store
 import odds_feed
@@ -239,7 +240,7 @@ fair = odds_feed.market_fair(offers)
 board, matched = picks.build_board(sims, offers, fair, trust=float(ss.trust))
 
 if not ss.get("graded_once"):
-    for w in ("mine", "app"):
+    for w in ("mine", "app", "bots"):
         try:
             tracker.grade(w, ENGINES)
         except Exception:
@@ -248,6 +249,7 @@ if not ss.get("graded_once"):
 if ss.get("picked_day") != day and not board.empty:      # the app's own picks, once per day per visit
     try:
         daily.log_app_picks(board, day)
+        daily.place_bot_bets(board, offers, day, float(ss.safe_min))
     except Exception:
         pass
     ss.picked_day = day
@@ -281,7 +283,7 @@ if sims and not board.empty:
         st.caption(f"{unmatched} simulated game(s) have no odds posted yet.")
 
 tabs = st.tabs(["⭐ Best Bets", "💰 Profit Bets", "🛡️ Safest Bets", "🎰 Parlays", "🔍 Best Line",
-                "🧾 My Bets", "📊 Report Card", "ℹ️ How it works"])
+                "🧾 My Bets", "🤖 App vs Me", "📊 Report Card", "ℹ️ How it works"])
 no_board = ("No bets to show yet. Either there are no games on this date, the games already started, "
             "or odds aren't posted. Try another date or press 🔄 Fresh odds.")
 
@@ -345,6 +347,7 @@ with tabs[5]:
     if c1.button("🔁 Check results now"):
         n = tracker.grade("mine", ENGINES)
         tracker.grade("app", ENGINES)
+        tracker.grade("bots", ENGINES)
         st.toast(f"Graded {n} bet(s).")
         mine = tracker.load("mine")
     if mine.empty:
@@ -379,6 +382,9 @@ with tabs[5]:
         st.download_button("⬇️ Download my bets (CSV)", mine.to_csv(index=False), "my_bets.csv")
 
 with tabs[6]:
+    compare_tab.render(day)
+
+with tabs[7]:
     st.caption("Is it actually working? Compare what the app expected with what really happened. "
                "Give it at least 100 graded bets before trusting the numbers — short runs are mostly luck.")
     for which, title in (("app", "🤖 The app's own picks (every 3★+ Best Bet, $10 each)"), ("mine", "🙋 Your bets")):
@@ -410,7 +416,7 @@ with tabs[6]:
             st.markdown("**Running profit**")
             st.line_chart(daily.rename("Profit $"))
 
-with tabs[7]:
+with tabs[8]:
     st.markdown("""
 **Where the numbers come from**
 - **Model %**: the chance from your own sims — the same models as your NFL, NBA and NHL apps (ratings, injuries,
@@ -429,4 +435,9 @@ the books disagree by more than 12 points, because that usually means news the m
 - Parlays multiply the books' cut, so most parlays have negative value even when every leg looks good.
 - The **📊 Report Card** is the truth-teller: if the app's picks aren't beating "expected" after 100+ bets, don't trust it.
 - Your **daily limit** stops logging past the number of $10 bets you set.
+
+**🤖 The app bots** each bet $10 on their own every morning (up to 5 bets each, only games that haven't started):
+⭐ Best Bets bot takes the top 3★+ Best Bets · 💰 Profit bot the top Profit Bets · 🛡️ Safest bot the top Safest Bets ·
+🎰 Parlay bot the #1 value parlay. They're pretend bets — nothing is placed anywhere — so you can compare strategies
+with your own picks on the **🤖 App vs Me** tab.
 """)
