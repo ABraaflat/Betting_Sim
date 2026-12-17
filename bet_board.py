@@ -7,28 +7,24 @@ Run on your PC (PowerShell):
 """
 import datetime as dt
 import json
-import pickle
-from pathlib import Path
+import os
 from zoneinfo import ZoneInfo
 
-import numpy as np
 import pandas as pd
 import streamlit as st
 
+import daily
+import gh_store
 import odds_feed
 import picks
 import tracker
-from engines import nba_engine, nfl_engine, nhl_engine
 
 st.set_page_config(page_title="Daily Bet Board", page_icon="🎯", layout="wide", initial_sidebar_state="collapsed")
 
-APP_DIR = Path(__file__).resolve().parent
-DATA = APP_DIR / "data"
-DATA.mkdir(exist_ok=True)
-SETTINGS = DATA / "settings.json"
+SETTINGS = "settings.json"
 ET = ZoneInfo("America/New_York")
 LOCAL = dt.datetime.now().astimezone().tzinfo
-ENGINES = {"NFL": nfl_engine, "NBA": nba_engine, "NHL": nhl_engine}
+ENGINES = daily.ENGINES
 ICON = {"NFL": "🏈", "NBA": "🏀", "NHL": "🏒"}
 STAKE = 10.0
 
@@ -53,15 +49,20 @@ st.markdown(CSS, unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- settings
+ON_GITHUB = gh_store.mode() == "github"
+
+
 def load_settings():
     try:
-        return json.loads(SETTINGS.read_text())
+        return json.loads(gh_store.read_text(SETTINGS) or "{}")
     except Exception:
         return {}
 
 
 def save_settings(s):
-    SETTINGS.write_text(json.dumps(s, indent=1))
+    if ON_GITHUB:
+        s = {k: v for k, v in s.items() if k != "odds_key"}     # never put the key on GitHub
+    gh_store.write_text(SETTINGS, json.dumps(s, indent=1), "save settings")
 
 
 def odds_key():
@@ -69,9 +70,10 @@ def odds_key():
     if k:
         return k
     try:
-        return st.secrets.get("ODDS_API_KEY", "")
+        k = st.secrets.get("ODDS_API_KEY", "")
     except Exception:
-        return ""
+        k = ""
+    return k or os.environ.get("ODDS_API_KEY", "")
 
 
 S = load_settings()
@@ -82,52 +84,27 @@ for k, v in (("trust", S.get("trust", 0.5)), ("daily_max", S.get("daily_max", 5)
 
 
 # ---------------------------------------------------------------- data
-def _pred_file(day):
-    return DATA / f"sims_{day.isoformat()}.pkl"
-
-
 def run_engines(day, leagues, force=False):
-    """Simulated games for the day (saved to disk so reopening the app is instant)."""
-    f = _pred_file(day)
-    saved = {}
-    if f.exists() and not force:
-        try:
-            saved = pickle.loads(f.read_bytes())
-        except Exception:
-            saved = {}
-    errors = {}
+    """The day's sims: the robot's (or an earlier visit's) saved copy if there is one, otherwise run now."""
+    if not force and ss.get("sims_day") == day and all(lg in ss.get("sims", {}) for lg in leagues):
+        return ss.sims, {}
+    saved = {} if force else daily.load_sims(day)
     todo = [lg for lg in leagues if lg not in saved]
+    errors = {}
     if todo:
         bar = st.progress(0.0, text="Simulating games…")
-        for i, lg in enumerate(todo):
-            bar.progress(i / len(todo), text=f"{ICON[lg]} Simulating today's {lg} games… "
-                         + ("(first NFL run of the day downloads 10 seasons of data, so give it a few minutes)" if lg == "NFL" else ""))
-            try:
-                games = ENGINES[lg].predict_day(day)
-                for g in games:                                       # smaller on disk
-                    g["h"], g["a"] = g["h"].astype(np.int16), g["a"].astype(np.int16)
-                saved[lg] = dict(games=games, at=dt.datetime.now().isoformat(timespec="minutes"))
-            except Exception as e:
-                errors[lg] = f"{type(e).__name__}: {e}"[:300]
+
+        def prog(i, n, lg):
+            bar.progress(i / n, text=f"{ICON[lg]} Simulating {lg} games… "
+                         + ("(the first NFL run downloads 10 seasons of data, so give it a few minutes)" if lg == "NFL" else ""))
+        saved, errors = daily.run_sims(day, leagues, saved, prog)
         bar.empty()
-        try:
-            f.write_bytes(pickle.dumps(saved))
-        except Exception:
-            pass
+    ss.sims, ss.sims_day = saved, day
     return saved, errors
 
 
 def get_odds(leagues_with_games, force=False):
-    frames, info, errors = [], {}, {}
-    for lg in leagues_with_games:
-        try:
-            events, at, left = odds_feed.fetch_league(lg, odds_key(), force=force)
-            frames.append(odds_feed.offers_table(lg, events, ENGINES[lg].match_team))
-            info[lg] = dict(at=at, left=left)
-        except Exception as e:
-            errors[lg] = str(e)
-    offers = pd.concat(frames, ignore_index=True) if frames else odds_feed.offers_table("NFL", [], lambda x: None)
-    return offers, info, errors
+    return daily.get_odds(leagues_with_games, odds_key(), force=force)
 
 
 def stars_txt(n):
@@ -219,11 +196,18 @@ st.title("🎯 Daily Bet Board")
 h1, h2, h3, h4 = st.columns([1.2, 2.2, 1, 1])
 day = h1.date_input("Games on", value=dt.datetime.now(ET).date(), key="day")
 leagues = h2.multiselect("Leagues", ["NFL", "NBA", "NHL"], key="leagues")
-refresh = h3.button("🔄 Refresh", help="Re-runs the sims and pulls fresh odds (uses ~3 Odds API credits per league with games)")
+refresh = h3.button("🔄 Fresh odds", help="Pulls the latest odds (about 3 Odds API credits per league with games)")
 with h4.popover("⚙️ Settings"):
-    k = st.text_input("Odds API key", value=odds_key(), type="password",
-                      help="Free key from the-odds-api.com (500 credits a month). Same key as your other apps.")
-    remember = st.checkbox("Remember the key on this PC", value=bool(S.get("odds_key")))
+    if ON_GITHUB and odds_key():
+        k = odds_key()
+        st.caption("🔑 Odds API key comes from the app's Secrets.")
+        remember = False
+    else:
+        k = st.text_input("Odds API key", value=odds_key(), type="password",
+                          help="Free key from the-odds-api.com (500 credits a month). Same key as your other apps.")
+        remember = st.checkbox("Remember the key on this PC", value=bool(S.get("odds_key")), disabled=ON_GITHUB)
+    resim = st.button("🎲 Re-run today's sims", help="Normally the morning robot does this. Use it after big news "
+                      "(a star ruled out, a goalie change). Takes a few minutes.")
     st.slider("Trust in model", 0.0, 1.0, key="trust", step=0.05,
               help="1.0 = only the sims. 0.0 = only the sportsbooks. 0.5 (default) mixes them. "
                    "Sportsbooks are very good at setting odds, so trusting the model 100% gives bigger-looking "
@@ -243,9 +227,9 @@ if not leagues:
     st.stop()
 
 # ================================================================ build the board
-saved, eng_err = run_engines(day, leagues, force=refresh)
+saved, eng_err = run_engines(day, leagues, force=resim)
 for lg, e in eng_err.items():
-    st.warning(f"{ICON[lg]} {lg} sims failed: {e}")
+    st.warning(f"{ICON.get(lg, '⚠️')} {lg} sims failed: {e}" if lg in ICON else f"⚠️ {e}")
 sims = [g for lg in leagues for g in saved.get(lg, {}).get("games", [])]
 with_games = sorted({g["league"] for g in sims})
 offers, odds_info, odds_err = get_odds(with_games, force=refresh)
@@ -261,9 +245,23 @@ if not ss.get("graded_once"):
         except Exception:
             pass
     ss.graded_once = True
+if ss.get("picked_day") != day and not board.empty:      # the app's own picks, once per day per visit
+    try:
+        daily.log_app_picks(board, day)
+    except Exception:
+        pass
+    ss.picked_day = day
 
 # status line
 bits = []
+runs = [v.get("at") for lg, v in saved.items() if lg in leagues and v.get("at")]
+if runs:
+    try:
+        t = pd.Timestamp(min(runs))
+        t = (t.tz_localize("UTC") if t.tzinfo is None else t).tz_convert(LOCAL)
+        bits.append(f"sims from {t.strftime('%I:%M %p').lstrip('0')}")
+    except Exception:
+        pass
 for lg in leagues:
     n = len(saved.get(lg, {}).get("games", []))
     bits.append(f"{ICON[lg]} {n} {lg} game{'s' if n != 1 else ''}")
@@ -282,19 +280,10 @@ if sims and not board.empty:
     if unmatched > 0:
         st.caption(f"{unmatched} simulated game(s) have no odds posted yet.")
 
-# daily app picks (for the report card) — saved once per bet per day
-if not board.empty:
-    app_df = tracker.load("app")
-    have = set(app_df[app_df.date.astype(str) == str(day)].bet) if len(app_df) else set()
-    newp = picks.best_bets(board, n=10)
-    newp = newp[(newp.stars >= 3) & ~newp.bet.isin(have)]
-    if len(newp):
-        tracker.add([tracker.make_single(r, day, "App pick") for _, r in newp.iterrows()], "app")
-
 tabs = st.tabs(["⭐ Best Bets", "💰 Profit Bets", "🛡️ Safest Bets", "🎰 Parlays", "🔍 Best Line",
                 "🧾 My Bets", "📊 Report Card", "ℹ️ How it works"])
 no_board = ("No bets to show yet. Either there are no games on this date, the games already started, "
-            "or odds aren't posted. Try another date or press 🔄 Refresh.")
+            "or odds aren't posted. Try another date or press 🔄 Fresh odds.")
 
 with tabs[0]:
     st.caption("Biggest edge: where the app thinks a bet wins more often than the odds say. More stars = bigger edge.")
@@ -350,6 +339,7 @@ with tabs[4]:
                        f"${diff:.2f} more than the worst book.")
 
 with tabs[5]:
+    st.caption(gh_store.status_line())
     mine = tracker.load("mine")
     c1, c2 = st.columns([1, 3])
     if c1.button("🔁 Check results now"):

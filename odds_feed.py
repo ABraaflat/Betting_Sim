@@ -1,20 +1,20 @@
 """
 Odds from The Odds API (the-odds-api.com): moneyline, spread and total from every US sportsbook.
-Each pull costs 3 credits per league (3 markets x 1 region). Pulls are saved to data/odds_cache.json
-so reopening the app doesn't spend credits again.
+Each pull costs 3 credits per league (3 markets x 1 region). Pulls are saved (odds_cache.json on the
+GitHub data branch, or the local data folder) so reopening the app — or the robot's morning pull —
+doesn't spend credits again.
 """
 import json
 import time
-from pathlib import Path
-
 import pandas as pd
 import requests
+
+import gh_store
 
 API = "https://api.the-odds-api.com/v4/sports/{sport}/odds"
 SPORT_KEYS = {"NFL": "americanfootball_nfl", "NBA": "basketball_nba", "NHL": "icehockey_nhl"}
 MARKET_NAME = {"h2h": "Moneyline", "spreads": "Spread", "totals": "Total"}
-DATA = Path(__file__).resolve().parent / "data"
-CACHE = DATA / "odds_cache.json"
+CACHE = "odds_cache.json"
 
 
 # ---------------------------------------------------------------- odds maths
@@ -39,14 +39,16 @@ def fmt_odds(o):
 # ---------------------------------------------------------------- fetching
 def _load_cache():
     try:
-        return json.loads(CACHE.read_text())
+        return json.loads(gh_store.read_text(CACHE) or "{}")
     except Exception:
         return {}
 
 
 def _save_cache(c):
-    DATA.mkdir(exist_ok=True)
-    CACHE.write_text(json.dumps(c))
+    try:
+        gh_store.write_text(CACHE, json.dumps(c), "save odds")
+    except Exception as e:
+        print("couldn't save odds:", e)
 
 
 def fetch_league(league, key, force=False, max_age_min=180):

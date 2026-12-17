@@ -1,31 +1,31 @@
 """
-Bet log + auto-grading + report card. Everything is a $10 bet and is saved in the data folder:
-  data/my_bets.csv    - bets you logged
-  data/app_picks.csv  - the app's own top picks each day (so you can see if the model is any good)
+Bet log + auto-grading + report card. Everything is a $10 bet. Saved through gh_store
+(GitHub data branch when GH_TOKEN/GH_REPO are set, otherwise the local data folder):
+  my_bets.csv    - bets you logged
+  app_picks.csv  - the app's own top picks each day (so you can see if the model is any good)
 """
 import datetime as dt
+import io
 import json
 import uuid
-from pathlib import Path
 
 import pandas as pd
 
+import gh_store
 from odds_feed import am_to_dec
 
-DATA = Path(__file__).resolve().parent / "data"
 STAKE = 10.0
 TEXT = ["bet_id", "placed_at", "date", "league", "game", "kind", "bet", "odds", "book", "source", "status",
         "graded_at", "legs"]
 COLS = ["bet_id", "placed_at", "date", "league", "game", "kind", "bet", "odds", "price", "book", "stake",
         "hit_p", "ev", "stars", "source", "status", "profit", "graded_at", "legs"]
-FILES = {"mine": DATA / "my_bets.csv", "app": DATA / "app_picks.csv"}
+FILES = {"mine": "my_bets.csv", "app": "app_picks.csv"}
 
 
-def load(which="mine"):
-    f = FILES[which]
-    if f.exists():
+def _parse(text):
+    if text and text.strip():
         try:
-            df = pd.read_csv(f, dtype={c: str for c in TEXT})
+            df = pd.read_csv(io.StringIO(text), dtype={c: str for c in TEXT})
             for c in COLS:
                 if c not in df:
                     df[c] = None
@@ -39,9 +39,23 @@ def load(which="mine"):
     return pd.DataFrame(columns=COLS)
 
 
-def save(df, which="mine"):
-    DATA.mkdir(exist_ok=True)
-    df[COLS].to_csv(FILES[which], index=False)
+def _text(df):
+    return df[COLS].to_csv(index=False)
+
+
+def load(which="mine", fresh=False):
+    try:
+        return _parse(gh_store.read_text(FILES[which], fresh=fresh))
+    except Exception:
+        return pd.DataFrame(columns=COLS)
+
+
+def change(which, fn, msg):
+    """Read the newest copy, apply fn(df) -> df (or None for no change), save it."""
+    def apply(old):
+        new = fn(_parse(old))
+        return None if new is None else _text(new)
+    gh_store.update_text(FILES[which], apply, msg)
 
 
 def _leg(r, day):
@@ -67,10 +81,11 @@ def make_parlay(p, board, day, source):
 
 
 def add(records, which="mine"):
-    df = load(which)
     new = pd.DataFrame(records, columns=COLS)
-    df = pd.concat([df, new], ignore_index=True) if len(df) else new
-    save(df, which)
+    if new.empty:
+        return 0
+    change(which, lambda df: pd.concat([df, new], ignore_index=True) if len(df) else new,
+           f"log {len(new)} bet(s)")
     return len(new)
 
 
@@ -106,14 +121,12 @@ def settle(legs, results):
 
 def grade(which, engines):
     """Grades open bets whose games have finished. engines = {"NFL": module, ...}. Returns # graded."""
-    df = load(which)
-    if df.empty:
-        return 0
-    open_ = df[df.status == "open"]
+    df = load(which, fresh=True)
+    open_ = df[df.status == "open"] if len(df) else df
     if open_.empty:
         return 0
-    cache, n = {}, 0
-    for i, r in open_.iterrows():
+    cache, done = {}, {}
+    for r in open_.itertuples():
         legs = json.loads(r.legs)
         results = []
         for L in legs:
@@ -128,33 +141,43 @@ def grade(which, engines):
                 results.append(None)
             else:
                 results.append(leg_result(L, sc[0], sc[1]))
-        if "lost" in results or (results and all(x is not None for x in results)):
-            status, profit = settle(legs, [x or "push" for x in results]) if "lost" not in results else ("lost", -STAKE)
-            df.loc[i, ["status", "profit", "graded_at"]] = [status, profit, dt.datetime.now().isoformat(timespec="seconds")]
-            n += 1
-    if n:
-        save(df, which)
-    return n
+        if "lost" in results:
+            done[r.bet_id] = ("lost", -STAKE)
+        elif results and all(x is not None for x in results):
+            done[r.bet_id] = settle(legs, results)
+    if not done:
+        return 0
+    now = dt.datetime.now().isoformat(timespec="seconds")
+
+    def apply(d):
+        hit = d.bet_id.isin(done) & (d.status == "open")
+        if not hit.any():
+            return None
+        for i in d.index[hit]:
+            st_, pr = done[d.at[i, "bet_id"]]
+            d.loc[i, ["status", "profit", "graded_at"]] = [st_, pr, now]
+        return d
+    change(which, apply, f"grade {len(done)} bet(s)")
+    return len(done)
 
 
 def set_result(bet_id, status, which="mine"):
     """Manual grade (or undo with status='open')."""
-    df = load(which)
-    i = df.index[df.bet_id == bet_id]
-    if len(i) == 0:
-        return
-    r = df.loc[i[0]]
-    profit = {"won": round(STAKE * (am_to_dec(r.price) - 1), 2), "lost": -STAKE, "push": 0.0}.get(status)
-    df.loc[i[0], ["status", "profit", "graded_at"]] = [status, profit,
-                                                       None if status == "open" else dt.datetime.now().isoformat(timespec="seconds")]
-    save(df, which)
+    now = dt.datetime.now().isoformat(timespec="seconds")
+
+    def apply(df):
+        i = df.index[df.bet_id == bet_id]
+        if len(i) == 0:
+            return None
+        r = df.loc[i[0]]
+        profit = {"won": round(STAKE * (am_to_dec(r.price) - 1), 2), "lost": -STAKE, "push": 0.0}.get(status)
+        df.loc[i[0], ["status", "profit", "graded_at"]] = [status, profit, None if status == "open" else now]
+        return df
+    change(which, apply, f"mark bet {status}")
 
 
 def delete(bet_id, which="mine"):
-    df = load(which)
-    save(df[df.bet_id != bet_id], which)
-
-
+    change(which, lambda df: df[df.bet_id != bet_id] if (df.bet_id == bet_id).any() else None, "delete a bet")
 # ---------------------------------------------------------------- report card
 def summary(df):
     done = df[df.status.isin(["won", "lost", "push"])]
