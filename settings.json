@@ -1,0 +1,10 @@
+{
+ "trust": 0.5,
+ "daily_max": 30,
+ "safe_min": 0.65,
+ "leagues": [
+  "NFL",
+  "NBA",
+  "NHL"
+ ]
+}
